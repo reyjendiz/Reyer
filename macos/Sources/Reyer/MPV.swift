@@ -196,7 +196,8 @@ final class VideoLayer: CAOpenGLLayer {
         isAsynchronous = false
         needsDisplayOnBoundsChange = true
         backgroundColor = NSColor.black.cgColor
-        mpv.onRedraw = { [weak self] in self?.setNeedsDisplay() }
+        // drawn on request, not left to Core Animation's schedule
+        mpv.onRedraw = { [weak self] in self?.display() }
     }
 
     override init(layer: Any) {
@@ -215,6 +216,12 @@ final class VideoLayer: CAOpenGLLayer {
         var pix: CGLPixelFormatObj?
         var count: GLint = 0
         CGLChoosePixelFormat(attrs, &pix, &count)
+        if pix == nil {
+            // no hardware renderer (virtual machines): any 3.2 core renderer will do
+            let plain: [CGLPixelFormatAttribute] = [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue), kCGLPFADoubleBuffer, _CGLPixelFormatAttribute(rawValue: 0)]
+            CGLChoosePixelFormat(plain, &pix, &count)
+        }
+        debug("pixel format \(pix == nil ? "none" : "ok")")
         return pix ?? super.copyCGLPixelFormat(forDisplayMask: mask)
     }
 
@@ -279,7 +286,19 @@ final class VideoView: NSView {
         guard let window else { return }
         videoLayer.contentsScale = window.backingScaleFactor
         videoLayer.frame = bounds
-        videoLayer.setNeedsDisplay()
+        startVideoOutput(attempt: 0)
+    }
+
+    /// The first display creates the GL context and with it mpv's render context; retried until it exists.
+    private func startVideoOutput(attempt: Int) {
+        guard !videoLayer.mpv.hasRenderContext, attempt < 40 else { return }
+        if bounds.width > 0 && bounds.height > 0 {
+            debug("video layer display, attempt \(attempt), \(bounds.size)")
+            videoLayer.display()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.startVideoOutput(attempt: attempt + 1)
+        }
     }
 
     override func viewDidChangeBackingProperties() {

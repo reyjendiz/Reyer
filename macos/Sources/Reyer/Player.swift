@@ -91,7 +91,8 @@ final class Player: ObservableObject {
                 updateSleep()
             case "time-pos":
                 let p = mpv.double("time-pos")
-                if abs(p - position) >= 0.1 { position = p }
+                // a few updates a second are enough for the clock and the slider
+                if abs(p - position) >= 0.25 { position = p }
             case "duration": duration = mpv.double("duration")
             case "volume": volume = mpv.double("volume")
             case "mute": muted = mpv.flag("mute")
@@ -201,9 +202,24 @@ final class Player: ObservableObject {
         guard !urls.isEmpty else { return }
         guard mpv.hasRenderContext else {
             debug("open deferred until the video output is ready")
+            let first = pendingOpen.isEmpty
             pendingOpen = urls
+            if first {
+                // never wait forever: without video output, sound still plays
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, !self.pendingOpen.isEmpty else { return }
+                    debug("no video output after 2 s, opening anyway")
+                    let pending = self.pendingOpen
+                    self.pendingOpen = []
+                    self.load(pending)
+                }
+            }
             return
         }
+        load(urls)
+    }
+
+    private func load(_ urls: [URL]) {
         var files: [URL] = []
         var start = 0
         if urls.count == 1, !isDirectory(urls[0]) {

@@ -62,7 +62,8 @@ struct ContentView: View {
     @ObservedObject var player: Player
     @State private var controlsVisible = true
     @State private var hoveringDock = false
-    @State private var lastMove = Date()
+    /// Last pointer move: a plain reference, so moving the mouse does not redraw the interface.
+    @State private var activity = Activity()
     @State private var dropTargeted = false
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
@@ -126,15 +127,16 @@ struct ContentView: View {
         .animation(.smooth(duration: 0.4), value: player.idle)
         .animation(.smooth(duration: 0.4), value: player.isAudio)
         .environment(\.colorScheme, .dark)
+        .ignoresSafeArea()
         .onContinuousHover { phase in
             if case .active = phase {
-                lastMove = Date()
-                controlsVisible = true
+                activity.lastMove = Date()
+                if !controlsVisible { controlsVisible = true }
             }
         }
         .onReceive(tick) { _ in
             // REYER_DEBUG keeps the dock up for screenshots
-            if controlsVisible && !hoveringDock && !debugEnabled && Date().timeIntervalSince(lastMove) > 2.5 {
+            if controlsVisible && !hoveringDock && !debugEnabled && Date().timeIntervalSince(activity.lastMove) > 2.5 {
                 controlsVisible = false
                 if player.isFullscreen { NSCursor.setHiddenUntilMouseMoves(true) }
             }
@@ -146,6 +148,10 @@ struct ContentView: View {
         } isTargeted: { dropTargeted = $0 }
         .sheet(isPresented: $player.showInfo) { FileInfoView(player: player) }
     }
+}
+
+final class Activity {
+    var lastMove = Date()
 }
 
 extension View {

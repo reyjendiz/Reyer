@@ -24,6 +24,13 @@ sed "s/@VERSION@/$version/g" Info.plist > "$app/Contents/Info.plist"
 
 # libmpv and everything it links to, next to each other in Frameworks
 dylibbundler -of -b -cd -x "$app/Contents/MacOS/Reyer" -d "$app/Contents/Frameworks" -p @executable_path/../Frameworks/
+# dylibbundler can add the same LC_RPATH twice, and dyld on macOS 15+ refuses such a library.
+# Nothing needs it: every install name already starts with @executable_path.
+for f in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Reyer"; do
+    while otool -l "$f" | grep -q "path @executable_path/../Frameworks/ ("; do
+        install_name_tool -delete_rpath @executable_path/../Frameworks/ "$f" 2>/dev/null || break
+    done
+done
 
 iconset="$(mktemp -d)/Reyer.iconset"
 mkdir -p "$iconset"

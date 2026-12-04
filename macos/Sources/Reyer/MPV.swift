@@ -20,6 +20,9 @@ final class MPV {
     let handle: OpaquePointer
     var onEvent: ((MPVEvent) -> Void)?
     var onRedraw: (() -> Void)?
+    /// Once the video can be drawn; files opened before that would get no video output.
+    var onRenderReady: (() -> Void)?
+    var hasRenderContext: Bool { renderContext != nil }
     private var renderContext: OpaquePointer?
     private var glContext: CGLContextObj?
     private var destroyed = false
@@ -141,6 +144,7 @@ final class MPV {
             let mpv = Unmanaged<MPV>.fromOpaque(ctx).takeUnretainedValue()
             DispatchQueue.main.async { mpv.onRedraw?() }
         }, Unmanaged.passUnretained(self).toOpaque())
+        DispatchQueue.main.async { self.onRenderReady?() }
     }
 
     /// Draws the current frame into the bound framebuffer. False when there is nothing to draw with.
@@ -243,32 +247,44 @@ final class VideoLayer: CAOpenGLLayer {
     }
 }
 
-/// Hosts the video layer. Dragging it moves the window, a double click toggles full screen.
+/// Shows the video layer. Layer-hosting on purpose: AppKit does not take over the drawing of a sublayer,
+/// so the OpenGL layer draws itself whenever mpv has a frame.
 final class VideoView: NSView {
     private let videoLayer: VideoLayer
 
     init(mpv: MPV) {
         videoLayer = VideoLayer(mpv: mpv)
         super.init(frame: .zero)
+        let host = CALayer()
+        host.backgroundColor = NSColor.black.cgColor
+        layer = host
         wantsLayer = true
+        videoLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        host.addSublayer(videoLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override func makeBackingLayer() -> CALayer { videoLayer }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.frame = bounds
+        CATransaction.commit()
+        videoLayer.setNeedsDisplay()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        videoLayer.contentsScale = window.backingScaleFactor
+        videoLayer.frame = bounds
+        videoLayer.setNeedsDisplay()
+    }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         videoLayer.contentsScale = window?.backingScaleFactor ?? 2
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
-            window?.toggleFullScreen(nil)
-        } else {
-            window?.performDrag(with: event)
-        }
+        videoLayer.setNeedsDisplay()
     }
 }

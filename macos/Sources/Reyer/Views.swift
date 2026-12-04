@@ -23,8 +23,43 @@ extension View {
 
 // MARK: window content
 
+/// The window's content: the video view with the SwiftUI interface in a transparent view on top.
+/// Two sibling AppKit views keep the order fixed, so the glass always lies over the picture.
+struct PlayerWindowContent: NSViewRepresentable {
+    func makeNSView(context: Context) -> PlayerContainerView { PlayerContainerView(player: .shared) }
+    func updateNSView(_ view: PlayerContainerView, context: Context) {}
+}
+
+final class PlayerContainerView: NSView {
+    private let player: Player
+    private let video: VideoView
+    private let overlay: NSHostingView<ContentView>
+
+    init(player: Player) {
+        self.player = player
+        video = VideoView(mpv: player.mpv)
+        overlay = NSHostingView(rootView: ContentView(player: player))
+        super.init(frame: .zero)
+        overlay.sizingOptions = []
+        overlay.appearance = NSAppearance(named: .darkAqua)
+        for v in [video, overlay] as [NSView] {
+            v.frame = bounds
+            v.autoresizingMask = [.width, .height]
+            addSubview(v)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window { player.attach(window) }
+    }
+}
+
+/// The interface over the video: empty state, Now Playing, the dock, toasts.
 struct ContentView: View {
-    @ObservedObject var player = Player.shared
+    @ObservedObject var player: Player
     @State private var controlsVisible = true
     @State private var hoveringDock = false
     @State private var lastMove = Date()
@@ -35,7 +70,11 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            VideoSurface(mpv: player.mpv)
+            // the bare video: drag to move the window, double click for full screen
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { player.toggleFullscreen() }
+                .windowDrag()
 
             if player.isAudio && !player.idle {
                 NowPlayingView(player: player)
@@ -86,10 +125,7 @@ struct ContentView: View {
         .animation(.smooth(duration: 0.3), value: player.toast)
         .animation(.smooth(duration: 0.4), value: player.idle)
         .animation(.smooth(duration: 0.4), value: player.isAudio)
-        .frame(minWidth: 520, minHeight: 300)
-        .background(Color.black)
-        .ignoresSafeArea()
-        .background(WindowAccessor { player.attach($0) })
+        .environment(\.colorScheme, .dark)
         .onContinuousHover { phase in
             if case .active = phase {
                 lastMove = Date()
@@ -97,7 +133,8 @@ struct ContentView: View {
             }
         }
         .onReceive(tick) { _ in
-            if controlsVisible && !hoveringDock && Date().timeIntervalSince(lastMove) > 2.5 {
+            // REYER_DEBUG keeps the dock up for screenshots
+            if controlsVisible && !hoveringDock && !debugEnabled && Date().timeIntervalSince(lastMove) > 2.5 {
                 controlsVisible = false
                 if player.isFullscreen { NSCursor.setHiddenUntilMouseMoves(true) }
             }
@@ -111,23 +148,14 @@ struct ContentView: View {
     }
 }
 
-struct VideoSurface: NSViewRepresentable {
-    let mpv: MPV
-    func makeNSView(context: Context) -> VideoView { VideoView(mpv: mpv) }
-    func updateNSView(_ view: VideoView, context: Context) {}
-}
-
-/// Hands the hosting NSWindow to the player once the view is in it.
-struct WindowAccessor: NSViewRepresentable {
-    let onWindow: (NSWindow) -> Void
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let w = view.window { onWindow(w) }
+extension View {
+    @ViewBuilder func windowDrag() -> some View {
+        if #available(macOS 15.0, *) {
+            self.gesture(WindowDragGesture())
+        } else {
+            self
         }
-        return view
     }
-    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 // MARK: dock

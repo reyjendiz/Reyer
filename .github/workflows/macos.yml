@@ -36,13 +36,41 @@ jobs:
       - name: Smoke test
         run: |
           app=macos/dist/Reyer.app
-          codesign --verify --deep --strict --verbose=2 "$app" || true
-          otool -L "$app/Contents/MacOS/Reyer" | head -20
+          codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/Reyer" > run.log 2>&1 &
           pid=$!
-          sleep 12
+          sleep 10
           cat run.log
-          if kill -0 $pid 2>/dev/null; then echo "still running after 12 s"; kill $pid; exit 0; fi
+          if kill -0 $pid 2>/dev/null; then kill $pid; exit 0; fi
           echo "Reyer quit at startup"
           head -c 6000 ~/Library/Logs/DiagnosticReports/*eyer* 2>/dev/null || true
           exit 1
+      - name: Screenshots
+        run: ./macos/ci-screens.sh macos/dist/Reyer.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-macos-15
+          path: shots/*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reyer-macos
+          path: macos/dist/*.dmg
+
+  # the real Liquid Glass only exists on macOS 26
+  check-macos-26:
+    needs: build
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Reyer-macos
+      - run: brew install ffmpeg
+      - run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/reyer-dmg Reyer-*-macos.dmg
+          cp -R /tmp/reyer-dmg/Reyer.app /tmp/Reyer.app
+          ./macos/ci-screens.sh /tmp/Reyer.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-macos-26
+          path: shots/*.png

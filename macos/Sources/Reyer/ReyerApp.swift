@@ -6,7 +6,9 @@ struct ReyerApp: App {
 
     var body: some Scene {
         Window("Reyer", id: "main") {
-            ContentView()
+            PlayerWindowContent()
+                .frame(minWidth: 520, minHeight: 300)
+                .ignoresSafeArea()
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)

@@ -41,6 +41,8 @@ final class Player: ObservableObject {
     private var path: String?
     private var toastWork: DispatchWorkItem?
     private var noSleep: NSObjectProtocol?
+    /// Files asked for before the video output existed (Finder launches, the command line).
+    private var pendingOpen: [URL] = []
 
     private init() {
         Pref.register()
@@ -57,6 +59,12 @@ final class Player: ObservableObject {
                       "media-title", "metadata", "idle-active", "path"]
         )
         mpv.onEvent = { [weak self] in self?.handle($0) }
+        mpv.onRenderReady = { [weak self] in
+            guard let self, !self.pendingOpen.isEmpty else { return }
+            let urls = self.pendingOpen
+            self.pendingOpen = []
+            self.open(urls)
+        }
         applySettings()
     }
 
@@ -191,6 +199,11 @@ final class Player: ObservableObject {
     /// One file queues the rest of its folder (natural order); folders open their media files.
     func open(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        guard mpv.hasRenderContext else {
+            debug("open deferred until the video output is ready")
+            pendingOpen = urls
+            return
+        }
         var files: [URL] = []
         var start = 0
         if urls.count == 1, !isDirectory(urls[0]) {

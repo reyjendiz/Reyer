@@ -3,6 +3,13 @@ import Cmpv
 import OpenGL.GL
 import OpenGL.GL3
 
+/// Startup diagnostics on stderr when REYER_DEBUG is set.
+let debugEnabled = ProcessInfo.processInfo.environment["REYER_DEBUG"] != nil
+func debug(_ text: @autoclosure () -> String) {
+    if debugEnabled { FileHandle.standardError.write(Data(("[reyer] " + text() + "
+").utf8)) }
+}
+
 enum MPVEvent {
     case property(String)
     case endFile(error: Bool)
@@ -22,10 +29,11 @@ final class MPV {
 
     init(options: [(String, String)], observe: [String]) {
         handle = mpv_create()
-        for (name, value) in options {
+        let extra = debugEnabled ? [("terminal", "yes"), ("msg-level", "all=v")] : []
+        for (name, value) in options + extra {
             mpv_set_option_string(handle, name, value)
         }
-        mpv_initialize(handle)
+        debug("mpv_initialize -> \(mpv_initialize(handle))")
         for name in observe {
             mpv_observe_property(handle, 0, name, MPV_FORMAT_NONE)
         }
@@ -121,7 +129,9 @@ final class MPV {
                 mpv_render_param(),
             ]
             var rc: OpaquePointer?
-            if mpv_render_context_create(&rc, handle, &params) >= 0 {
+            let result = mpv_render_context_create(&rc, handle, &params)
+            debug("mpv_render_context_create -> \(result)")
+            if result >= 0 {
                 renderContext = rc
             }
         }
@@ -199,7 +209,10 @@ final class VideoLayer: CAOpenGLLayer {
         return pix ?? super.copyCGLPixelFormat(forDisplayMask: mask)
     }
 
+    private var draws = 0
+
     override func copyCGLContext(forPixelFormat pf: CGLPixelFormatObj) -> CGLContextObj {
+        debug("copyCGLContext")
         let ctx = super.copyCGLContext(forPixelFormat: pf)
         mpv.createRenderContext(ctx)
         return ctx
@@ -214,7 +227,10 @@ final class VideoLayer: CAOpenGLLayer {
         glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &fbo)
         var viewport: [GLint] = [0, 0, 0, 0]
         glGetIntegerv(GLenum(GL_VIEWPORT), &viewport)
-        if !mpv.render(fbo: fbo, width: viewport[2], height: viewport[3]) {
+        let rendered = mpv.render(fbo: fbo, width: viewport[2], height: viewport[3])
+        draws += 1
+        if draws <= 3 || draws % 120 == 0 { debug("draw #\(draws) fbo \(fbo) \(viewport[2])x\(viewport[3]) rendered \(rendered)") }
+        if !rendered {
             glClearColor(0, 0, 0, 1)
             glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
         }

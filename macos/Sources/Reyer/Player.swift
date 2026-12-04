@@ -325,6 +325,7 @@ final class Player: ObservableObject {
 
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
+        debug("window attached, frame \(window.frame), visible \(window.isVisible)")
         self.window = window
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden

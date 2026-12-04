@@ -17,15 +17,18 @@ jobs:
       - name: Screenshot with a test video
         run: |
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 20 -pix_fmt yuv420p -shortest test.mp4
-          macos/dist/Reyer.app/Contents/MacOS/Reyer "$PWD/test.mp4" > shot.log 2>&1 &
-          sleep 8
-          screencapture -x shot.png || true
-          kill %1 || true
-          cat shot.log
+          open --env REYER_DEBUG=1 --stdout "$PWD/shot.log" --stderr "$PWD/shot.log" -a "$PWD/macos/dist/Reyer.app" "$PWD/test.mp4"
+          sleep 2
+          screencapture -x shot-1.png || true
+          sleep 5
+          screencapture -x shot-2.png || true
+          osascript -e 'tell application "System Events" to get {name, position, size} of every window of process "Reyer"' || true
+          pkill -x Reyer || true
+          grep -vE "^\[(cplayer|ffmpeg|demux|lavf|osd|vd|ad|ao|af|vf|sub|file|stream|global|input|statusline|bd|dvdnav|cache|ytdl)" shot.log | head -120
       - uses: actions/upload-artifact@v4
         with:
           name: screenshot
-          path: shot.png
+          path: shot-*.png
       - uses: actions/upload-artifact@v4
         with:
           name: Reyer-macos

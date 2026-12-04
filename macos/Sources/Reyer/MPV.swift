@@ -152,14 +152,19 @@ final class MPV {
         target.w = Int32(width)
         target.h = Int32(height)
         var flip: Int32 = 1
+        // never sleep until the frame's display time: this runs on the main thread
+        var block: Int32 = 0
         withUnsafeMutablePointer(to: &target) { tp in
             withUnsafeMutablePointer(to: &flip) { fp in
-                var params = [
-                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: UnsafeMutableRawPointer(tp)),
-                    mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: UnsafeMutableRawPointer(fp)),
-                    mpv_render_param(),
-                ]
-                _ = mpv_render_context_render(rc, &params)
+                withUnsafeMutablePointer(to: &block) { bp in
+                    var params = [
+                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: UnsafeMutableRawPointer(tp)),
+                        mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: UnsafeMutableRawPointer(fp)),
+                        mpv_render_param(type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: UnsafeMutableRawPointer(bp)),
+                        mpv_render_param(),
+                    ]
+                    _ = mpv_render_context_render(rc, &params)
+                }
             }
         }
         return true

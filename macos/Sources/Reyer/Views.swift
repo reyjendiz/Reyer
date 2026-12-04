@@ -4,11 +4,12 @@ import SwiftUI
 
 extension View {
     /// System Liquid Glass on macOS 26, the blurred system material before it.
-    @ViewBuilder func reyerGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+    /// `clear` is the see-through variant Apple uses over media; it needs a dim behind it for legibility.
+    @ViewBuilder func reyerGlass<S: Shape>(in shape: S, clear: Bool = false) -> some View {
         if #available(macOS 26.0, *) {
-            self.glassEffect(Glass.regular.interactive(interactive), in: shape)
+            self.glassEffect(clear ? Glass.clear : Glass.regular, in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: shape)
+            self.background(clear ? .ultraThinMaterial : .regularMaterial, in: shape)
         }
     }
 
@@ -37,7 +38,7 @@ final class PlayerContainerView: NSView {
 
     init(player: Player) {
         self.player = player
-        video = VideoView(mpv: player.mpv)
+        video = VideoView(renderer: player.mpv.renderer)
         overlay = NSHostingView(rootView: ContentView(player: player))
         super.init(frame: .zero)
         overlay.sizingOptions = []
@@ -80,18 +81,29 @@ struct ContentView: View {
             if player.isAudio && !player.idle {
                 NowPlayingView(player: player)
                     .allowsHitTesting(false)
-                    .transition(.opacity)
             }
 
             if player.idle {
                 EmptyStateView(player: player)
-                    .transition(.opacity)
+            }
+
+            // over a video: a soft dim under the window buttons and under the dock keeps them legible
+            if !player.idle && !player.isAudio {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 90)
+                    Spacer()
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 200)
+                }
+                .opacity(showControls ? 1 : 0)
+                .allowsHitTesting(false)
             }
 
             VStack {
                 Spacer()
                 if !player.idle {
-                    ControlDock(player: player)
+                    ControlDock(player: player, overVideo: !player.isAudio)
                         .onHover { hoveringDock = $0 }
                         .padding(.horizontal, 24)
                         .padding(.bottom, 20)
@@ -124,8 +136,6 @@ struct ContentView: View {
         }
         .animation(.smooth(duration: 0.3), value: showControls)
         .animation(.smooth(duration: 0.3), value: player.toast)
-        .animation(.smooth(duration: 0.4), value: player.idle)
-        .animation(.smooth(duration: 0.4), value: player.isAudio)
         .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
         .onContinuousHover { phase in
@@ -168,6 +178,7 @@ extension View {
 
 struct ControlDock: View {
     @ObservedObject var player: Player
+    var overVideo = false
     @State private var scrub: Double?
 
     private var shown: Double { scrub ?? player.position }
@@ -223,7 +234,7 @@ struct ControlDock: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(maxWidth: 680)
-        .reyerGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .reyerGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), clear: overVideo)
     }
 
     private var volumeSymbol: String {

@@ -1,5 +1,7 @@
 import AppKit
 import Cmpv
+import IOSurface
+import OpenGL
 import OpenGL.GL
 import OpenGL.GL3
 
@@ -15,19 +17,12 @@ enum MPVEvent {
     case shutdown
 }
 
-/// The libmpv client and its OpenGL render context. Used from the main thread only.
+/// The libmpv client. Commands and properties are used from the main thread; video is drawn by `renderer`.
 final class MPV {
     let handle: OpaquePointer
+    let renderer: VideoRenderer
     var onEvent: ((MPVEvent) -> Void)?
-    var onRedraw: (() -> Void)?
-    /// Once the video can be drawn; files opened before that would get no video output.
-    var onRenderReady: (() -> Void)?
-    var hasRenderContext: Bool { renderContext != nil }
-    private var renderContext: OpaquePointer?
-    private var glContext: CGLContextObj?
     private var destroyed = false
-    /// MPV_RENDER_API_TYPE_OPENGL as a C string that lives as long as the app.
-    private static let apiType = strdup("opengl")
 
     init(options: [(String, String)], observe: [String]) {
         handle = mpv_create()
@@ -37,6 +32,8 @@ final class MPV {
         }
         let initResult = mpv_initialize(handle)
         debug("mpv_initialize -> \(initResult)")
+        // the render context exists before any file is opened, so video output never misses it
+        renderer = VideoRenderer(mpv: handle)
         for name in observe {
             mpv_observe_property(handle, 0, name, MPV_FORMAT_NONE)
         }
@@ -112,13 +109,71 @@ final class MPV {
         if !destroyed { mpv_set_property(handle, name, MPV_FORMAT_DOUBLE, &v) }
     }
 
-    // MARK: rendering
+    func destroy() {
+        guard !destroyed else { return }
+        destroyed = true
+        renderer.stop()
+        mpv_terminate_destroy(handle)
+    }
+}
 
-    /// Called with the video layer's GL context current.
-    func createRenderContext(_ cgl: CGLContextObj) {
-        guard renderContext == nil, !destroyed else { return }
-        glContext = cgl
-        CGLSetCurrentContext(cgl)
+/// mpv draws on its own thread into IOSurfaces, and the view shows them as plain layer contents:
+/// the main thread stays free for the interface, and the system glass can sample the picture
+/// (it cannot see into an OpenGL layer).
+final class VideoRenderer {
+    /// Called on the main thread with each finished frame.
+    var onFrame: ((IOSurface) -> Void)?
+    private(set) var ready = false
+
+    private let mpv: OpaquePointer
+    private let queue = DispatchQueue(label: "reyer.video", qos: .userInteractive)
+    // render thread only
+    private var gl: CGLContextObj?
+    private var rc: OpaquePointer?
+    private var surfaces: [IOSurface] = []
+    private var textures: [GLuint] = []
+    private var fbos: [GLuint] = []
+    private var current = 0
+    private var size = (w: 0, h: 0)
+    // shared with other threads, under `lock`
+    private let lock = NSLock()
+    private var wanted = (w: 0, h: 0)
+    private var scheduled = false
+    private var forced = false
+    private var stopped = false
+
+    /// MPV_RENDER_API_TYPE_OPENGL as a C string that lives as long as the app.
+    private static let apiType = strdup("opengl")
+
+    init(mpv: OpaquePointer) {
+        self.mpv = mpv
+        queue.sync { setUp() }
+    }
+
+    private func setUp() {
+        let choices: [[CGLPixelFormatAttribute]] = [
+            [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue), kCGLPFAAccelerated, kCGLPFAAllowOfflineRenderers, _CGLPixelFormatAttribute(rawValue: 0)],
+            // no hardware renderer (virtual machines): any 3.2 core renderer will do
+            [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue), _CGLPixelFormatAttribute(rawValue: 0)],
+        ]
+        var pix: CGLPixelFormatObj?
+        var count: GLint = 0
+        for attrs in choices where pix == nil {
+            CGLChoosePixelFormat(attrs, &pix, &count)
+        }
+        guard let pix else {
+            debug("no OpenGL pixel format")
+            return
+        }
+        defer { CGLDestroyPixelFormat(pix) }
+        var ctx: CGLContextObj?
+        guard CGLCreateContext(pix, nil, &ctx) == kCGLNoError, let ctx else {
+            debug("no OpenGL context")
+            return
+        }
+        gl = ctx
+        CGLSetCurrentContext(ctx)
+
         var initParams = mpv_opengl_init_params()
         initParams.get_proc_address = { _, name in
             guard let name else { return nil }
@@ -127,147 +182,146 @@ final class MPV {
         }
         withUnsafeMutablePointer(to: &initParams) { ip in
             var params = [
-                mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(MPV.apiType)),
+                mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(VideoRenderer.apiType)),
                 mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: UnsafeMutableRawPointer(ip)),
                 mpv_render_param(),
             ]
-            var rc: OpaquePointer?
-            let result = mpv_render_context_create(&rc, handle, &params)
+            var created: OpaquePointer?
+            let result = mpv_render_context_create(&created, mpv, &params)
             debug("mpv_render_context_create -> \(result)")
-            if result >= 0 {
-                renderContext = rc
-            }
+            if result >= 0 { rc = created }
         }
-        guard let rc = renderContext else { return }
+        guard let rc else { return }
         mpv_render_context_set_update_callback(rc, { ctx in
             guard let ctx else { return }
-            let mpv = Unmanaged<MPV>.fromOpaque(ctx).takeUnretainedValue()
-            DispatchQueue.main.async { mpv.onRedraw?() }
+            Unmanaged<VideoRenderer>.fromOpaque(ctx).takeUnretainedValue().requestFrame(force: false)
         }, Unmanaged.passUnretained(self).toOpaque())
-        DispatchQueue.main.async { self.onRenderReady?() }
+        ready = true
     }
 
-    /// Draws the current frame into the bound framebuffer. False when there is nothing to draw with.
-    func render(fbo: GLint, width: GLint, height: GLint) -> Bool {
-        guard let rc = renderContext, !destroyed else { return false }
-        var target = mpv_opengl_fbo()
-        target.fbo = Int32(fbo)
-        target.w = Int32(width)
-        target.h = Int32(height)
+    /// Size of the picture in pixels; from the main thread.
+    func resize(width: Int, height: Int) {
+        lock.lock()
+        wanted = (width, height)
+        lock.unlock()
+        requestFrame(force: true)
+    }
+
+    /// Any thread. Requests coalesce: at most one frame is waiting at a time.
+    func requestFrame(force: Bool) {
+        lock.lock()
+        if force { forced = true }
+        let go = !scheduled && !stopped
+        if go { scheduled = true }
+        lock.unlock()
+        if go { queue.async { self.renderFrame() } }
+    }
+
+    private func renderFrame() {
+        lock.lock()
+        scheduled = false
+        let target = wanted
+        var force = forced
+        forced = false
+        let isStopped = stopped
+        lock.unlock()
+        guard !isStopped, let rc, let gl, target.w > 0, target.h > 0 else { return }
+        CGLSetCurrentContext(gl)
+        let flags = mpv_render_context_update(rc)
+        if target.w != size.w || target.h != size.h {
+            makeTargets(target.w, target.h)
+            force = true
+        }
+        guard !surfaces.isEmpty, force || flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 else { return }
+
+        current = (current + 1) % surfaces.count
+        var fbo = mpv_opengl_fbo()
+        fbo.fbo = Int32(fbos[current])
+        fbo.w = Int32(size.w)
+        fbo.h = Int32(size.h)
         var flip: Int32 = 1
-        // never sleep until the frame's display time: this runs on the main thread
-        var block: Int32 = 0
-        withUnsafeMutablePointer(to: &target) { tp in
-            withUnsafeMutablePointer(to: &flip) { fp in
-                withUnsafeMutablePointer(to: &block) { bp in
-                    var params = [
-                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: UnsafeMutableRawPointer(tp)),
-                        mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: UnsafeMutableRawPointer(fp)),
-                        mpv_render_param(type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: UnsafeMutableRawPointer(bp)),
-                        mpv_render_param(),
-                    ]
-                    _ = mpv_render_context_render(rc, &params)
-                }
+        withUnsafeMutablePointer(to: &fbo) { fp in
+            withUnsafeMutablePointer(to: &flip) { flp in
+                var params = [
+                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: UnsafeMutableRawPointer(fp)),
+                    mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: UnsafeMutableRawPointer(flp)),
+                    mpv_render_param(),
+                ]
+                _ = mpv_render_context_render(rc, &params)
             }
         }
-        return true
+        glFlush()
+        mpv_render_context_report_swap(rc)
+        let surface = surfaces[current]
+        DispatchQueue.main.async { [weak self] in self?.onFrame?(surface) }
     }
 
-    func destroy() {
-        guard !destroyed else { return }
-        destroyed = true
-        if let rc = renderContext {
-            if let gl = glContext { CGLSetCurrentContext(gl) }
-            mpv_render_context_free(rc)
-            renderContext = nil
+    /// Three IOSurfaces with a framebuffer each, so mpv never draws into the one on screen.
+    private func makeTargets(_ w: Int, _ h: Int) {
+        if !fbos.isEmpty { glDeleteFramebuffers(GLsizei(fbos.count), fbos) }
+        if !textures.isEmpty { glDeleteTextures(GLsizei(textures.count), textures) }
+        fbos = []
+        textures = []
+        surfaces = []
+        size = (w, h)
+        guard let gl else { return }
+        let props: [IOSurfacePropertyKey: Any] = [.width: w, .height: h, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241)] // 'BGRA'
+        for _ in 0..<3 {
+            guard let surface = IOSurface(properties: props) else { continue }
+            var tex: GLuint = 0
+            glGenTextures(1, &tex)
+            glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), tex)
+            CGLTexImageIOSurface2D(gl, GLenum(GL_TEXTURE_RECTANGLE), GLenum(GL_RGBA), GLsizei(w), GLsizei(h), GLenum(GL_BGRA), GLenum(GL_UNSIGNED_INT_8_8_8_8_REV), surface, 0)
+            var fbo: GLuint = 0
+            glGenFramebuffers(1, &fbo)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_RECTANGLE), tex, 0)
+            if glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER)) != GLenum(GL_FRAMEBUFFER_COMPLETE) {
+                debug("video framebuffer incomplete")
+            }
+            surfaces.append(surface)
+            textures.append(tex)
+            fbos.append(fbo)
         }
-        mpv_terminate_destroy(handle)
+        glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), 0)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+        debug("video targets \(w)x\(h), \(surfaces.count) surfaces")
+    }
+
+    /// Frees the render context; mpv itself must still exist.
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+        queue.sync {
+            if let gl { CGLSetCurrentContext(gl) }
+            if let rc { mpv_render_context_free(rc) }
+            rc = nil
+        }
     }
 }
 
-/// OpenGL layer mpv draws the video into; SwiftUI's glass sits on top of it and refracts it.
-final class VideoLayer: CAOpenGLLayer {
-    let mpv: MPV
-
-    init(mpv: MPV) {
-        self.mpv = mpv
-        super.init()
-        isOpaque = true
-        isAsynchronous = false
-        needsDisplayOnBoundsChange = true
-        backgroundColor = NSColor.black.cgColor
-        // drawn on request, not left to Core Animation's schedule
-        mpv.onRedraw = { [weak self] in self?.display() }
-    }
-
-    override init(layer: Any) {
-        mpv = (layer as! VideoLayer).mpv
-        super.init(layer: layer)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func copyCGLPixelFormat(forDisplayMask mask: UInt32) -> CGLPixelFormatObj {
-        var attrs: [CGLPixelFormatAttribute] = [
-            kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue),
-            kCGLPFAAccelerated, kCGLPFADoubleBuffer, kCGLPFAAllowOfflineRenderers, kCGLPFASupportsAutomaticGraphicsSwitching,
-        ]
-        attrs.append(_CGLPixelFormatAttribute(rawValue: 0))
-        var pix: CGLPixelFormatObj?
-        var count: GLint = 0
-        CGLChoosePixelFormat(attrs, &pix, &count)
-        if pix == nil {
-            // no hardware renderer (virtual machines): any 3.2 core renderer will do
-            let plain: [CGLPixelFormatAttribute] = [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue), kCGLPFADoubleBuffer, _CGLPixelFormatAttribute(rawValue: 0)]
-            CGLChoosePixelFormat(plain, &pix, &count)
-        }
-        debug("pixel format \(pix == nil ? "none" : "ok")")
-        return pix ?? super.copyCGLPixelFormat(forDisplayMask: mask)
-    }
-
-    private var draws = 0
-
-    override func copyCGLContext(forPixelFormat pf: CGLPixelFormatObj) -> CGLContextObj {
-        debug("copyCGLContext")
-        let ctx = super.copyCGLContext(forPixelFormat: pf)
-        mpv.createRenderContext(ctx)
-        return ctx
-    }
-
-    override func canDraw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj, forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) -> Bool {
-        true
-    }
-
-    override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj, forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
-        var fbo: GLint = 0
-        glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &fbo)
-        var viewport: [GLint] = [0, 0, 0, 0]
-        glGetIntegerv(GLenum(GL_VIEWPORT), &viewport)
-        let rendered = mpv.render(fbo: fbo, width: viewport[2], height: viewport[3])
-        draws += 1
-        if draws <= 3 || draws % 120 == 0 { debug("draw #\(draws) fbo \(fbo) \(viewport[2])x\(viewport[3]) rendered \(rendered)") }
-        if !rendered {
-            glClearColor(0, 0, 0, 1)
-            glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
-        }
-        super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
-    }
-}
-
-/// Shows the video layer. Layer-hosting on purpose: AppKit does not take over the drawing of a sublayer,
-/// so the OpenGL layer draws itself whenever mpv has a frame.
+/// Shows the frames the renderer finishes. Layer-hosting, so AppKit leaves the layer's contents alone.
 final class VideoView: NSView {
-    private let videoLayer: VideoLayer
+    private let renderer: VideoRenderer
+    private let videoLayer = CALayer()
 
-    init(mpv: MPV) {
-        videoLayer = VideoLayer(mpv: mpv)
+    init(renderer: VideoRenderer) {
+        self.renderer = renderer
         super.init(frame: .zero)
         let host = CALayer()
         host.backgroundColor = NSColor.black.cgColor
         layer = host
         wantsLayer = true
+        videoLayer.contentsGravity = .resize
         videoLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         host.addSublayer(videoLayer)
+        renderer.onFrame = { [weak self] surface in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self?.videoLayer.contents = surface
+            CATransaction.commit()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -278,32 +332,23 @@ final class VideoView: NSView {
         CATransaction.setDisableActions(true)
         videoLayer.frame = bounds
         CATransaction.commit()
-        videoLayer.setNeedsDisplay()
+        updateSize()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let window else { return }
-        videoLayer.contentsScale = window.backingScaleFactor
-        videoLayer.frame = bounds
-        startVideoOutput(attempt: 0)
-    }
-
-    /// The first display creates the GL context and with it mpv's render context; retried until it exists.
-    private func startVideoOutput(attempt: Int) {
-        guard !videoLayer.mpv.hasRenderContext, attempt < 40 else { return }
-        if bounds.width > 0 && bounds.height > 0 {
-            debug("video layer display, attempt \(attempt), \(bounds.size)")
-            videoLayer.display()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.startVideoOutput(attempt: attempt + 1)
-        }
+        updateSize()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        videoLayer.contentsScale = window?.backingScaleFactor ?? 2
-        videoLayer.setNeedsDisplay()
+        updateSize()
+    }
+
+    private func updateSize() {
+        guard let window else { return }
+        let scale = window.backingScaleFactor
+        videoLayer.contentsScale = scale
+        renderer.resize(width: Int((bounds.width * scale).rounded()), height: Int((bounds.height * scale).rounded()))
     }
 }

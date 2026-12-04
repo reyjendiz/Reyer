@@ -10,6 +10,19 @@ Playback is done by [libmpv](https://mpv.io), so anything mpv/ffmpeg can decode 
 
 Get `Reyer-<version>-windows-x64-setup.exe` from [Releases](https://github.com/reyjendiz/Reyer/releases/latest) and run it. It installs for the current user without admin rights (or for everyone if you choose so) and can register Reyer for video and audio files. Prefer no installer? Take `Reyer-<version>-windows-x64.zip`, unpack it anywhere and run `Reyer.exe`. libmpv is included in both. Windows 10/11 x64.
 
+### macOS
+
+A separate native app lives in [`macos/`](macos): SwiftUI, the system Liquid Glass on macOS 26 Tahoe (the system blur material on macOS 14–15), native menus, full screen, Settings window and Finder integration, with libmpv for playback, so it opens the same files. Get `Reyer-<version>-macos.dmg` and drag Reyer into Applications (Apple silicon, macOS 14+). It is not notarized: the first time, right-click Reyer → Open.
+
+To build it on a Mac with Xcode 26:
+
+```bash
+brew install mpv pkgconf dylibbundler
+./macos/build.sh        # macos/dist/Reyer.app and the .dmg
+```
+
+Every push that touches `macos/` also builds the `.dmg` on GitHub Actions (macOS app → Artifacts). The keys are the same as below, with Cmd in place of Ctrl.
+
 ## Screenshots
 
 | | |

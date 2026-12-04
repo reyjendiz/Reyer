@@ -4,3 +4,4 @@ assets/_candidates/
 
 target/
 out.png
+.build/

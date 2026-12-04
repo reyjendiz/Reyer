@@ -1,0 +1,20 @@
+name: macOS app
+
+on:
+  push:
+    paths: ["macos/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Homebrew's libraries are built for the runner's macOS: building on 15 keeps the app running on 15 and 26
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+      - run: brew install mpv pkgconf dylibbundler
+      - run: ./macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reyer-macos
+          path: macos/dist/*.dmg

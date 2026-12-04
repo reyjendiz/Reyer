@@ -7,8 +7,11 @@ set -eu
 cd "$(dirname "$0")"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -n 1)
-swift build -c release
-bin="$(swift build -c release --show-bin-path)/Reyer"
+# libmpv's headers and library from Homebrew (SwiftPM's pkg-config lookup misses them on some setups)
+brew=$(brew --prefix)
+flags="-c release -Xcc -I$brew/include -Xlinker -L$brew/lib"
+swift build $flags
+bin="$(swift build $flags --show-bin-path)/Reyer"
 
 app=dist/Reyer.app
 rm -rf dist

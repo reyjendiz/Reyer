@@ -33,7 +33,8 @@ final class MPV {
         for (name, value) in options + extra {
             mpv_set_option_string(handle, name, value)
         }
-        debug("mpv_initialize -> \(mpv_initialize(handle))")
+        let initResult = mpv_initialize(handle)
+        debug("mpv_initialize -> \(initResult)")
         for name in observe {
             mpv_observe_property(handle, 0, name, MPV_FORMAT_NONE)
         }

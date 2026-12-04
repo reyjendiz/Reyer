@@ -7,7 +7,8 @@ extension View {
     /// `clear` is the see-through variant Apple uses over media; it needs a dim behind it for legibility.
     @ViewBuilder func reyerGlass<S: Shape>(in shape: S, clear: Bool = false) -> some View {
         if #available(macOS 26.0, *) {
-            self.glassEffect(clear ? Glass.clear : Glass.regular, in: shape)
+            // tint from the Windows design tokens (glassTint / glassTintRegular, dark theme)
+            self.glassEffect((clear ? Glass.clear.tint(Color(red: 0.11, green: 0.11, blue: 0.125).opacity(0.08)) : Glass.regular).interactive(), in: shape)
         } else {
             self.background(clear ? .ultraThinMaterial : .regularMaterial, in: shape)
         }
@@ -189,6 +190,8 @@ struct ControlDock: View {
     @State private var scrub: Double?
     @State private var volumeOpen = false
     @State private var settingsOpen = false
+    @State private var audioOpen = false
+    @State private var subtitlesOpen = false
 
     private var shown: Double { scrub ?? player.position }
 
@@ -255,23 +258,18 @@ struct ControlDock: View {
                 .help(tr("More"))
             } else {
                 HStack(spacing: 0) {
-                    Menu {
-                        ForEach(player.audioTracks) { t in
-                            Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectAudio(t.id) }))
+                    DockButton(symbol: "waveform", size: 16, width: 36, help: tr("Audio Track")) { audioOpen.toggle() }
+                        .disabled(player.audioTracks.count < 2)
+                        .popover(isPresented: $audioOpen, arrowEdge: .top) {
+                            TrackList(tracks: player.audioTracks, off: nil) { player.selectAudio($0 ?? 0) }
                         }
-                    } label: {
-                        DockIcon(symbol: "waveform", width: 36)
-                    }
-                    .dockMenu()
-                    .disabled(player.audioTracks.count < 2)
-                    .help(tr("Audio Track"))
-                    Menu {
-                        subtitleItems
-                    } label: {
-                        DockIcon(symbol: "captions.bubble", width: 36, active: player.subtitleTracks.contains { $0.selected })
-                    }
-                    .dockMenu()
-                    .help(tr("Subtitles"))
+                    DockButton(symbol: "captions.bubble", size: 16, width: 36, active: player.subtitleTracks.contains { $0.selected }, help: tr("Subtitles")) { subtitlesOpen.toggle() }
+                        .popover(isPresented: $subtitlesOpen, arrowEdge: .top) {
+                            TrackList(tracks: player.subtitleTracks, off: tr("Off"), add: {
+                                subtitlesOpen = false
+                                player.addSubtitleFile()
+                            }) { player.selectSubtitle($0) }
+                        }
                     DockButton(symbol: "slider.horizontal.3", size: 16, width: 36, help: tr("Settings")) { settingsOpen.toggle() }
                         .popover(isPresented: $settingsOpen, arrowEdge: .top) {
                             SettingsView(fileInfo: {
@@ -320,6 +318,48 @@ struct ControlDock: View {
     }
 }
 
+/// Audio or subtitle tracks, as the Windows popovers list them: a check on the current one.
+struct TrackList: View {
+    let tracks: [Track]
+    /// Title of the "none" row (subtitles), nil for none.
+    let off: String?
+    var add: (() -> Void)? = nil
+    let select: (Int?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let off {
+                row(off, selected: !tracks.contains { $0.selected }) { select(nil) }
+            }
+            ForEach(tracks) { t in
+                row(t.title, selected: t.selected) { select(t.id) }
+            }
+            if let add {
+                Divider().padding(.vertical, 4)
+                row(tr("Add Subtitle File…"), selected: false, action: add)
+            }
+        }
+        .padding(8)
+        .frame(minWidth: 220)
+    }
+
+    private func row(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .opacity(selected ? 1 : 0)
+                Text(title).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Hairline between dock groups.
 struct DockDivider: View {
     var body: some View {
@@ -349,12 +389,13 @@ struct DockButton: View {
     let symbol: String
     var size: CGFloat = 16
     var width: CGFloat = 36
+    var active = false
     var help: String = ""
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            DockIcon(symbol: symbol, size: size, width: width)
+            DockIcon(symbol: symbol, size: size, width: width, active: active)
         }
         .buttonStyle(.plain)
         .help(help)

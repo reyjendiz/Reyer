@@ -18,3 +18,14 @@ jobs:
         with:
           name: Reyer-macos
           path: macos/dist/*.dmg
+      - name: Smoke test
+        run: |
+          app=macos/dist/Reyer.app
+          codesign --verify --deep --strict --verbose=2 "$app" || true
+          otool -L "$app/Contents/MacOS/Reyer" | head -20
+          "$app/Contents/MacOS/Reyer" > run.log 2>&1 &
+          pid=$!
+          sleep 12
+          if kill -0 $pid 2>/dev/null; then echo "STILL RUNNING after 12 s"; kill $pid; else echo "EXITED"; fi
+          cat run.log
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i reyer && head -80 ~/Library/Logs/DiagnosticReports/*eyer* || echo "no crash report"

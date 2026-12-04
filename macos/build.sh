@@ -2,7 +2,8 @@
 # Builds macos/dist/Reyer.app and macos/dist/Reyer-<version>-macos.dmg on a Mac with Xcode 26
 # (Liquid Glass needs its SDK) and:
 #   brew install mpv pkgconf dylibbundler
-# libmpv and the libraries it needs are copied into the app, so it runs on Macs without Homebrew.
+# libmpv and the libraries it needs are copied into the app, so it runs on Macs without Homebrew,
+# from the macOS version it was built on.
 set -eu
 cd "$(dirname "$0")"
 

@@ -12,7 +12,7 @@ Get `Reyer-<version>-windows-x64-setup.exe` from [Releases](https://github.com/r
 
 ### macOS
 
-A separate native app lives in [`macos/`](macos): SwiftUI, the system Liquid Glass on macOS 26 Tahoe (the system blur material on macOS 14–15), native menus, full screen, Settings window and Finder integration, with libmpv for playback, so it opens the same files. Get `Reyer-<version>-macos.dmg` and drag Reyer into Applications (Apple silicon, macOS 14+). It is not notarized: the first time, right-click Reyer → Open.
+A separate native app lives in [`macos/`](macos): SwiftUI, the system Liquid Glass on macOS 26 Tahoe (the system blur material on macOS 15), native menus, full screen, Settings window and Finder integration, with libmpv for playback, so it opens the same files. Get `Reyer-<version>-macos.dmg` and drag Reyer into Applications (Apple silicon, macOS 15+). It is not notarized: the first time, right-click Reyer → Open.
 
 To build it on a Mac with Xcode 26:
 

@@ -14,6 +14,18 @@ jobs:
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
       - run: brew install mpv pkgconf dylibbundler
       - run: ./macos/build.sh
+      - name: Screenshot with a test video
+        run: |
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 20 -pix_fmt yuv420p -shortest test.mp4
+          macos/dist/Reyer.app/Contents/MacOS/Reyer "$PWD/test.mp4" > shot.log 2>&1 &
+          sleep 8
+          screencapture -x shot.png || true
+          kill %1 || true
+          cat shot.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: shot.png
       - uses: actions/upload-artifact@v4
         with:
           name: Reyer-macos

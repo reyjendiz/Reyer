@@ -14,25 +14,6 @@ jobs:
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
       - run: brew install mpv pkgconf dylibbundler
       - run: ./macos/build.sh
-      - name: Screenshot with a test video
-        run: |
-          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 20 -pix_fmt yuv420p -shortest test.mp4
-          open --env REYER_DEBUG=1 --stdout "$PWD/shot.log" --stderr "$PWD/shot.log" -a "$PWD/macos/dist/Reyer.app" "$PWD/test.mp4"
-          sleep 2
-          screencapture -x shot-1.png || true
-          sleep 5
-          screencapture -x shot-2.png || true
-          osascript -e 'tell application "System Events" to get {name, position, size} of every window of process "Reyer"' || true
-          pkill -x Reyer || true
-          grep -vE "^\[(cplayer|ffmpeg|demux|lavf|osd|vd|ad|ao|af|vf|sub|file|stream|global|input|statusline|bd|dvdnav|cache|ytdl)" shot.log | head -120
-      - uses: actions/upload-artifact@v4
-        with:
-          name: screenshot
-          path: shot-*.png
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Reyer-macos
-          path: macos/dist/*.dmg
       - name: Smoke test
         run: |
           app=macos/dist/Reyer.app

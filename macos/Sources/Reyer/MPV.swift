@@ -6,8 +6,7 @@ import OpenGL.GL3
 /// Startup diagnostics on stderr when REYER_DEBUG is set.
 let debugEnabled = ProcessInfo.processInfo.environment["REYER_DEBUG"] != nil
 func debug(_ text: @autoclosure () -> String) {
-    if debugEnabled { FileHandle.standardError.write(Data(("[reyer] " + text() + "
-").utf8)) }
+    if debugEnabled { FileHandle.standardError.write(Data(("[reyer] " + text() + "\n").utf8)) }
 }
 
 enum MPVEvent {

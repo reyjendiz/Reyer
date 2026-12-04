@@ -239,7 +239,8 @@ final class VideoRenderer {
         fbo.fbo = Int32(fbos[current])
         fbo.w = Int32(size.w)
         fbo.h = Int32(size.h)
-        var flip: Int32 = 1
+        // IOSurface rows run top-down as Core Animation shows them, so no flip here
+        var flip: Int32 = 0
         withUnsafeMutablePointer(to: &fbo) { fp in
             withUnsafeMutablePointer(to: &flip) { flp in
                 var params = [

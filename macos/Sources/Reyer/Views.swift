@@ -100,14 +100,17 @@ struct ContentView: View {
                 .allowsHitTesting(false)
             }
 
-            VStack {
-                Spacer()
-                if !player.idle {
-                    ControlDock(player: player, overVideo: !player.isAudio)
-                        .onHover { hoveringDock = $0 }
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 20)
+            GeometryReader { geo in
+                VStack {
+                    Spacer()
+                    if !player.idle {
+                        ControlDock(player: player, overVideo: !player.isAudio, compact: geo.size.width < 760)
+                            .onHover { hoveringDock = $0 }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 18)
+                    }
                 }
+                .frame(maxWidth: .infinity)
             }
             .opacity(showControls ? 1 : 0)
             .allowsHitTesting(showControls)
@@ -176,18 +179,45 @@ extension View {
 
 // MARK: dock
 
+/// The Windows dock, on system glass: one 52 pt capsule, up to 900 pt wide, groups split by hairlines:
+/// [prev play next] | [speaker, slider unfolds on hover] | [elapsed  seek  total] | [− 1.0× +] | [tools]
+/// In narrow windows the tools fold into "…".
 struct ControlDock: View {
     @ObservedObject var player: Player
     var overVideo = false
+    var compact = false
     @State private var scrub: Double?
+    @State private var volumeOpen = false
+    @State private var settingsOpen = false
 
     private var shown: Double { scrub ?? player.position }
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 0) {
+            HStack(spacing: 2) {
+                DockButton(symbol: "backward.end.fill", size: 15, width: 36, help: tr("Previous")) { player.previous() }
+                DockButton(symbol: player.paused ? "play.fill" : "pause.fill", size: 22, width: 44, help: player.paused ? tr("Play") : tr("Pause")) { player.togglePause() }
+                DockButton(symbol: "forward.end.fill", size: 15, width: 36, help: tr("Next")) { player.next() }
+                    .disabled(player.playlistIndex + 1 >= player.playlistCount)
+            }
+            DockDivider()
+            HStack(spacing: 2) {
+                DockButton(symbol: volumeSymbol, size: 16, width: 40, help: player.muted ? tr("Unmute") : tr("Mute")) { player.toggleMute() }
+                if volumeOpen && !compact {
+                    Slider(value: Binding(get: { player.muted ? 0 : min(player.volume, 100) }, set: { player.setVolume($0) }), in: 0...100)
+                        .controlSize(.small)
+                        .tint(.white)
+                        .frame(width: 92)
+                        .padding(.trailing, 8)
+                        .transition(.opacity)
+                }
+            }
+            .onHover { h in withAnimation(.smooth(duration: 0.25)) { volumeOpen = h } }
+            DockDivider()
             HStack(spacing: 10) {
-                Text(timeText(shown))
-                    .frame(minWidth: 46, alignment: .trailing)
+                if !compact {
+                    Text(timeText(shown)).frame(minWidth: 36, alignment: .trailing)
+                }
                 Slider(
                     value: Binding(get: { shown }, set: { v in
                         scrub = v
@@ -202,39 +232,86 @@ struct ControlDock: View {
                     }
                 )
                 .controlSize(.small)
+                .tint(.white)
                 .disabled(player.duration <= 0)
-                Text("-" + timeText(max(player.duration - shown, 0)))
-                    .frame(minWidth: 46, alignment: .leading)
+                if !compact {
+                    Text(timeText(player.duration)).frame(minWidth: 36, alignment: .leading)
+                }
             }
-            .font(.caption.weight(.medium))
+            .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(.secondary)
-
-            HStack(spacing: 6) {
-                DockButton(symbol: volumeSymbol, help: tr("Mute")) { player.toggleMute() }
-                Slider(value: Binding(get: { player.muted ? 0 : min(player.volume, 100) }, set: { player.setVolume($0) }), in: 0...100)
-                    .controlSize(.mini)
-                    .frame(width: 84)
-
-                Spacer(minLength: 12)
-
-                DockButton(symbol: "backward.fill", help: tr("Previous")) { player.previous() }
-                DockButton(symbol: player.paused ? "play.fill" : "pause.fill", size: 24, help: player.paused ? tr("Play") : tr("Pause")) { player.togglePause() }
-                DockButton(symbol: "forward.fill", help: tr("Next")) { player.next() }
-                    .disabled(player.playlistIndex + 1 >= player.playlistCount)
-
-                Spacer(minLength: 12)
-
-                SpeedControl(player: player)
-                TrackMenus(player: player)
-                DockButton(symbol: "info.circle", help: tr("File Info")) { player.showInfo = true }
-                DockButton(symbol: player.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", help: tr("Full Screen")) { player.toggleFullscreen() }
+            .foregroundStyle(.white.opacity(0.7))
+            .padding(.horizontal, 8)
+            DockDivider()
+            SpeedControl(player: player)
+            DockDivider()
+            if compact {
+                Menu {
+                    toolItems
+                } label: {
+                    DockIcon(symbol: "ellipsis", width: 40)
+                }
+                .dockMenu()
+                .help(tr("More"))
+            } else {
+                HStack(spacing: 0) {
+                    Menu {
+                        ForEach(player.audioTracks) { t in
+                            Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectAudio(t.id) }))
+                        }
+                    } label: {
+                        DockIcon(symbol: "waveform", width: 36)
+                    }
+                    .dockMenu()
+                    .disabled(player.audioTracks.count < 2)
+                    .help(tr("Audio Track"))
+                    Menu {
+                        subtitleItems
+                    } label: {
+                        DockIcon(symbol: "captions.bubble", width: 36, active: player.subtitleTracks.contains { $0.selected })
+                    }
+                    .dockMenu()
+                    .help(tr("Subtitles"))
+                    DockButton(symbol: "slider.horizontal.3", size: 16, width: 36, help: tr("Settings")) { settingsOpen.toggle() }
+                        .popover(isPresented: $settingsOpen, arrowEdge: .top) {
+                            SettingsView(fileInfo: {
+                                settingsOpen = false
+                                player.showInfo = true
+                            })
+                        }
+                    DockButton(symbol: "folder", size: 16, width: 36, help: tr("Open…")) { player.openPanel() }
+                    DockButton(symbol: player.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "viewfinder", size: 16, width: 36, help: tr("Full Screen")) { player.toggleFullscreen() }
+                }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 680)
-        .reyerGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), clear: overVideo)
+        .padding(.horizontal, 6)
+        .frame(height: 52)
+        .frame(maxWidth: 900)
+        .foregroundStyle(.white.opacity(0.95))
+        .reyerGlass(in: Capsule(), clear: overVideo)
+    }
+
+    @ViewBuilder private var subtitleItems: some View {
+        Toggle(tr("Off"), isOn: Binding(get: { !player.subtitleTracks.contains { $0.selected } }, set: { _ in player.selectSubtitle(nil) }))
+        ForEach(player.subtitleTracks) { t in
+            Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectSubtitle(t.id) }))
+        }
+        Divider()
+        Button(tr("Add Subtitle File…")) { player.addSubtitleFile() }
+    }
+
+    @ViewBuilder private var toolItems: some View {
+        if player.audioTracks.count > 1 {
+            Menu(tr("Audio Track")) {
+                ForEach(player.audioTracks) { t in
+                    Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectAudio(t.id) }))
+                }
+            }
+        }
+        Menu(tr("Subtitles")) { subtitleItems }
+        Button(tr("File Info")) { player.showInfo = true }
+        Button(tr("Open…")) { player.openPanel() }
+        Button(tr("Full Screen")) { player.toggleFullscreen() }
     }
 
     private var volumeSymbol: String {
@@ -243,22 +320,56 @@ struct ControlDock: View {
     }
 }
 
+/// Hairline between dock groups.
+struct DockDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(.white.opacity(0.16))
+            .frame(width: 1, height: 23)
+            .padding(.horizontal, 4)
+    }
+}
+
+struct DockIcon: View {
+    let symbol: String
+    var size: CGFloat = 16
+    var width: CGFloat = 36
+    var active = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(active ? Color.reyerAccent : .white.opacity(0.95))
+            .frame(width: width, height: 40)
+            .contentShape(Rectangle())
+    }
+}
+
 struct DockButton: View {
     let symbol: String
-    var size: CGFloat = 15
+    var size: CGFloat = 16
+    var width: CGFloat = 36
     var help: String = ""
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
-                .frame(width: size + 18, height: size + 16)
-                .contentShape(Rectangle())
+            DockIcon(symbol: symbol, size: size, width: width)
         }
         .buttonStyle(.plain)
         .help(help)
     }
+}
+
+extension View {
+    func dockMenu() -> some View {
+        self.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+}
+
+extension Color {
+    /// The Windows build's accent, #FF6A3D.
+    static let reyerAccent = Color(red: 1, green: 0x6A / 255, blue: 0x3D / 255)
 }
 
 /// [ − ] 1.0× [ + ]: steps of 0.25×, a click on the number resets, right click shows presets.
@@ -267,12 +378,12 @@ struct SpeedControl: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            DockButton(symbol: "minus", size: 10, help: tr("Slower")) { player.stepSpeed(-1) }
+            DockButton(symbol: "minus", size: 12, width: 32, help: tr("Slower")) { player.stepSpeed(-1) }
             Button { player.setSpeed(1) } label: {
                 Text(speedText(player.speed))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .monospacedDigit()
-                    .frame(minWidth: 40)
+                    .frame(width: 58, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -282,44 +393,8 @@ struct SpeedControl: View {
                     Button(speedText(s)) { player.setSpeed(s) }
                 }
             }
-            DockButton(symbol: "plus", size: 10, help: tr("Faster")) { player.stepSpeed(1) }
+            DockButton(symbol: "plus", size: 12, width: 32, help: tr("Faster")) { player.stepSpeed(1) }
         }
-    }
-}
-
-struct TrackMenus: View {
-    @ObservedObject var player: Player
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Menu {
-                Toggle(tr("Off"), isOn: Binding(get: { !player.subtitleTracks.contains { $0.selected } }, set: { _ in player.selectSubtitle(nil) }))
-                ForEach(player.subtitleTracks) { t in
-                    Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectSubtitle(t.id) }))
-                }
-                Divider()
-                Button(tr("Add Subtitle File…")) { player.addSubtitleFile() }
-            } label: {
-                Image(systemName: "captions.bubble")
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .help(tr("Subtitles"))
-
-            if player.audioTracks.count > 1 {
-                Menu {
-                    ForEach(player.audioTracks) { t in
-                        Toggle(t.title, isOn: Binding(get: { t.selected }, set: { _ in player.selectAudio(t.id) }))
-                    }
-                } label: {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .help(tr("Audio"))
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 }
 

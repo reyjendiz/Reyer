@@ -22,6 +22,8 @@ enum Pref {
 }
 
 struct SettingsView: View {
+    /// Set when shown from the dock: adds the File Info row, as on Windows.
+    var fileInfo: (() -> Void)? = nil
     @AppStorage(Pref.language) private var language = "system"
     @AppStorage(Pref.resume) private var resume = true
     @AppStorage(Pref.autoplay) private var autoplay = true
@@ -32,6 +34,11 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if let fileInfo, !Player.shared.idle {
+                Section {
+                    Button(tr("File Info")) { fileInfo() }
+                }
+            }
             Section {
                 Picker(tr("Language"), selection: $language) {
                     Text(tr("System")).tag("system")
@@ -66,6 +73,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .tint(.reyerAccent)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: [resume, autoplay, loop, hwdec, passthrough]) { Player.shared.applySettings() }
@@ -152,6 +160,10 @@ private let strings: [String: (String, String)] = [
     "Track": ("Дорожка", "Доріжка"),
     "Off": ("Выкл.", "Вимк."),
     "Mute": ("Без звука", "Без звуку"),
+    "Unmute": ("Включить звук", "Увімкнути звук"),
+    "Audio Track": ("Аудиодорожка", "Аудіодоріжка"),
+    "Settings": ("Настройки", "Налаштування"),
+    "More": ("Ещё", "Ще"),
     "Muted": ("Звук выключен", "Звук вимкнено"),
     "Sound On": ("Звук включён", "Звук увімкнено"),
     "Volume": ("Громкость", "Гучність"),
